@@ -1,0 +1,336 @@
+// Prisma schema for Reactor AI multi-tenant backend
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// TENANT & USERS
+// ============================================================================
+
+model Tenant {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  logoUrl   String?
+  plan      String   @default("FREE") // FREE, STARTER, PRO, ENTERPRISE
+  isActive  Boolean  @default(true)
+  settings  Json?    // JSONB for tenant-specific settings
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  users          User[]
+  agents         Agent[]
+  orchestrations Orchestration[]
+  hitlTasks      HitlTask[]
+  auditLogs      AuditLog[]
+  integrations   Integration[]
+  usageRecords   UsageRecord[]
+  refreshTokens  RefreshToken[]
+
+  @@map("tenants")
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  MANAGER
+  AGENT
+}
+
+model User {
+  id           String   @id @default(uuid())
+  tenantId     String
+  email        String
+  name         String
+  role         UserRole @default(AGENT)
+  passwordHash String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  tenant                   Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAgents            Agent[]        @relation("AgentCreator")
+  resolvedHitlTasks        HitlTask[]     @relation("HitlTaskResolver")
+  auditLogs                AuditLog[]
+  refreshTokens            RefreshToken[]
+  createdOrchestrations    Orchestration[] @relation("OrchestrationCreator")
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  tenantId  String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  revokedAt DateTime?
+
+  // Relations
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tenantId])
+  @@map("refresh_tokens")
+}
+
+// ============================================================================
+// AGENTS
+// ============================================================================
+
+enum AgentType {
+  SALES
+  MARKETING
+  CONTENT
+  SUPPORT
+  CUSTOM
+}
+
+enum AgentStatus {
+  ACTIVE
+  PAUSED
+}
+
+enum AgentLevel {
+  STANDARD
+  PRO
+  ADVANCED
+}
+
+enum LlmProfile {
+  STANDARD
+  PRO
+  CHEAP
+}
+
+model Agent {
+  id             String       @id @default(uuid())
+  tenantId       String
+  name           String
+  type           AgentType
+  description    String?
+  status         AgentStatus  @default(ACTIVE)
+  level          AgentLevel   @default(STANDARD)
+  llmProfile     LlmProfile   @default(STANDARD)
+  n8nWorkflowId  String?      // Reference to n8n workflow
+  config         Json?        // JSONB: parameters, tone, language, rules
+  createdBy      String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  // Relations
+  tenant         Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  creator        User          @relation("AgentCreator", fields: [createdBy], references: [id])
+  hitlTasks      HitlTask[]
+  auditLogs      AuditLog[]
+
+  @@index([tenantId])
+  @@index([status])
+  @@map("agents")
+}
+
+// ============================================================================
+// ORCHESTRATIONS
+// ============================================================================
+
+enum OrchestrationStatus {
+  ACTIVE
+  DRAFT
+}
+
+enum EntrypointType {
+  WEBHOOK
+  API
+  SCHEDULE
+  EVENT
+}
+
+model Orchestration {
+  id             String               @id @default(uuid())
+  tenantId       String
+  name           String
+  description    String?
+  status         OrchestrationStatus  @default(DRAFT)
+  entrypoint     EntrypointType
+  diagram        Json?                // JSONB with graph definition: nodes + edges
+  n8nWorkflowId  String?              // Main orchestrator flow in n8n
+  createdBy      String
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  // Relations
+  tenant         Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  creator        User          @relation("OrchestrationCreator", fields: [createdBy], references: [id])
+  hitlTasks      HitlTask[]
+  auditLogs      AuditLog[]
+
+  @@index([tenantId])
+  @@index([status])
+  @@map("orchestrations")
+}
+
+// ============================================================================
+// HITL (Human-In-The-Loop)
+// ============================================================================
+
+enum HitlTaskType {
+  EMAIL_APPROVAL
+  CAMPAIGN_REVIEW
+  DECISION_OVERRIDE
+  CONTENT_REVIEW
+  CUSTOM
+}
+
+enum HitlTaskStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+model HitlTask {
+  id                String         @id @default(uuid())
+  tenantId          String
+  orchestrationId   String?
+  agentId           String?
+  caseId            String?        // Business case / lead id
+  type              HitlTaskType
+  status            HitlTaskStatus @default(PENDING)
+  inputPayload      Json?
+  proposedOutput    Json?
+  approvedOutput    Json?
+  createdByAgent    String?        // Could be "system" or agent name
+  resolvedByUserId  String?
+  resolvedAt        DateTime?
+  resolutionComment String?
+  expiresAt         DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  // Relations
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orchestration  Orchestration? @relation(fields: [orchestrationId], references: [id], onDelete: SetNull)
+  agent          Agent?         @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  resolver       User?          @relation("HitlTaskResolver", fields: [resolvedByUserId], references: [id])
+  auditLogs      AuditLog[]
+
+  @@index([tenantId])
+  @@index([status])
+  @@index([caseId])
+  @@map("hitl_tasks")
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+enum AuditLogType {
+  AGENT_DECISION
+  HITL_APPROVAL
+  HITL_REJECTION
+  SYSTEM
+  ERROR
+}
+
+model AuditLog {
+  id               String        @id @default(uuid())
+  tenantId         String
+  type             AuditLogType
+  orchestrationId  String?
+  agentId          String?
+  userId           String?
+  hitlTaskId       String?
+  caseId           String?
+  metadata         Json?
+  input            Json?
+  output           Json?
+  createdAt        DateTime      @default(now())
+
+  // Relations
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orchestration  Orchestration? @relation(fields: [orchestrationId], references: [id], onDelete: SetNull)
+  agent          Agent?         @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  user           User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  hitlTask       HitlTask?      @relation(fields: [hitlTaskId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([type])
+  @@index([caseId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// INTEGRATIONS
+// ============================================================================
+
+enum IntegrationType {
+  HUBSPOT
+  PIPEDRIVE
+  ZOHO
+  SMTP
+  SENDGRID
+  TWILIO
+  WHATSAPP
+  CUSTOM
+}
+
+enum IntegrationStatus {
+  CONNECTED
+  DISCONNECTED
+  ERROR
+}
+
+model Integration {
+  id          String            @id @default(uuid())
+  tenantId    String
+  type        IntegrationType
+  displayName String
+  status      IntegrationStatus @default(DISCONNECTED)
+  config      Json?             // JSONB - endpoints, options
+  auth        Json?             // JSONB - tokens, keys, refreshToken, expiresAt (encrypted)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  // Relations
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("integrations")
+}
+
+// ============================================================================
+// USAGE / BILLING
+// ============================================================================
+
+model UsageRecord {
+  id                String   @id @default(uuid())
+  tenantId          String
+  periodStart       DateTime
+  periodEnd         DateTime
+  agentExecutions   Int      @default(0)
+  llmTokensUsed     Int      @default(0)
+  voiceMinutes      Int      @default(0)
+  hitlTasksCreated  Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relations
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, periodStart])
+  @@index([tenantId])
+  @@map("usage_records")
+}

@@ -1,0 +1,19 @@
+agents:
+  - id: "free-llm-gpt"
+    name: "Free LLM Agent"
+    description: "Handles tasks using open source/free LLMs."
+    provider: "huggingface"
+    models: ["gpt2", "llama2", "mistral"]
+    tags: ["text", "free", "open"]
+  - id: "twilio-sms"
+    name: "Twilio SMS Bot"
+    description: "Sends and receives SMS via Twilio."
+    provider: "twilio"
+    models: []
+    tags: ["sms", "twilio"]
+  - id: "twilio-voice"
+    name: "Twilio Voice Agent"
+    description: "Handles voice calls via Twilio."
+    provider: "twilio"
+    models: []
+    tags: ["voice", "twilio"]
